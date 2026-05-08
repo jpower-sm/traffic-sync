@@ -1,20 +1,13 @@
 {
   "name": "traffic-sync",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
-  "main": "index.js",
+  "private": true,
+  "description": "One-time backfill tool for the Stanley Marketplace traffic pipeline. The daily sync now runs as an Airtable Automation; see README.md.",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "backfill": "node backfill.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
   "dependencies": {
-    "airtable": "^0.12.2",
-    "dotenv": "^16.5.0",
-    "luxon": "^3.6.1",
-    "node-fetch": "^3.3.2",
-    "xml2js": "^0.6.2"
-  },
-  "description": ""
+    "dotenv": "^16.5.0"
+  }
 }
