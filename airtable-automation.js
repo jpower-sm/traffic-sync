@@ -171,7 +171,7 @@ output.set('date', isoDate);
 output.set('tmasTotal', tmasTotal);
 output.set('sensorSum', sensorSum);
 output.set('variance', sensorSum - tmasTotal);
-output.text(
+console.log(
     `✓ ${isoDate}: TMAS=${tmasTotal}, Sensors=${sensorSum}, Variance=${sensorSum - tmasTotal}`
     + (corrected ? ' (Total preserved — Corrected? was checked)' : '')
 );
