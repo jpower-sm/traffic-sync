@@ -59,9 +59,16 @@ function parseTmas(xml) {
     return records;
 }
 
-function dayOfWeekIso(iso) {
-    const d = new Date(`${iso}T12:00:00Z`);
-    return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' }).format(d);
+// Build an ISO 8601 timestamp for a Denver wall-clock moment, with the correct
+// DST-aware offset (-07:00 in winter, -06:00 in summer).
+function denverIsoTimestamp(dateIso, hour) {
+    const probe = new Date(`${dateIso}T${String(hour).padStart(2, '0')}:00:00Z`);
+    const offsetStr = new Intl.DateTimeFormat('en', {
+        timeZone: 'America/Denver',
+        timeZoneName: 'longOffset',
+    }).formatToParts(probe).find((p) => p.type === 'timeZoneName').value;
+    const offset = offsetStr.replace('GMT', '') || '+00:00';
+    return `${dateIso}T${String(hour).padStart(2, '0')}:00:00${offset}`;
 }
 
 function yesterdayInDenver() {
@@ -167,9 +174,7 @@ for (const range of monthRanges(START, endIso)) {
         if (existing.has(key)) { skippedTotal++; continue; }
         const fields = {
             Key: key,
-            Date: info.dateIso,
-            Hour: info.hour,
-            'Day of Week': dayOfWeekIso(info.dateIso),
+            Timestamp: denverIsoTimestamp(info.dateIso, info.hour),
             'Synced At': syncedAt,
         };
         for (const [col, val] of Object.entries(info.vals)) {

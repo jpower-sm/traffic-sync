@@ -36,7 +36,18 @@ const yesterday = new Date(Date.UTC(yy, mm - 1, dd));
 yesterday.setUTCDate(yesterday.getUTCDate() - 1);
 const isoDate = yesterday.toISOString().slice(0, 10);
 const tmasDate = `${yesterday.getUTCMonth() + 1}/${yesterday.getUTCDate()}/${yesterday.getUTCFullYear()}`;
-const dayOfWeek = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' }).format(yesterday);
+
+// Build an ISO 8601 timestamp for a Denver wall-clock moment, with the correct
+// DST-aware offset (-07:00 in winter, -06:00 in summer).
+function denverIsoTimestamp(dateIso, hour) {
+    const probe = new Date(`${dateIso}T${String(hour).padStart(2, '0')}:00:00Z`);
+    const offsetStr = new Intl.DateTimeFormat('en', {
+        timeZone: 'America/Denver',
+        timeZoneName: 'longOffset',
+    }).formatToParts(probe).find((p) => p.type === 'timeZoneName').value;
+    const offset = offsetStr.replace('GMT', '') || '+00:00';
+    return `${dateIso}T${String(hour).padStart(2, '0')}:00:00${offset}`;
+}
 
 const url = `https://www.smssoftware.net/tmas/manTrafExp?fromDate=${tmasDate}&toDate=${tmasDate}&interval=60&hours=2&reqType=tdl&apiKey=${TMAS_API_KEY}&locationId=${TMAS_LOCATION}`;
 const xml = await (await fetch(url)).text();
@@ -87,9 +98,7 @@ for (let h = 0; h < 24; h++) {
     const key = `${isoDate} ${String(h).padStart(2, '0')}`;
     const fields = {
         'Key': key,
-        'Date': isoDate,
-        'Hour': h,
-        'Day of Week': dayOfWeek,
+        'Timestamp': denverIsoTimestamp(isoDate, h),
         'Synced At': syncedAt,
     };
     for (const col of ALL_ENTRANCE_COLS) {

@@ -60,3 +60,15 @@ Takes ~12 minutes due to TMAS's 1-call-per-2-second rate limit. Inserts up to ~2
 - **Six entrances**, five "count": East, North, South, Southeast, West. Southeast Gate is a service gate, stored separately, **excluded** from the `Total` formula in the Hourly Traffic table.
 - The **Daily Traffic** table in Stanley Marketplace gets the all-six-entrance sum to preserve historical comparability with the 1,200+ existing rows.
 - TMAS returns `-1.0` during off-hours when sensors aren't reporting; the script treats those as null (blank cells), not zero, so charts show gaps rather than synthetic zeros.
+
+## Hourly Traffic schema
+
+| Field | Type | Source | Notes |
+|---|---|---|---|
+| Key | singleLineText | written | `YYYY-MM-DD HH`, primary, used as natural key for upsert idempotency |
+| Timestamp | dateTime (America/Denver) | written | Canonical bucket-start moment with DST-correct offset. **Use this as the X-axis for time-series charts.** |
+| East / North / South / Southeast / Southeast Gate / West | number | written | Per-entrance counts |
+| Total | formula | derived | Sum of the 5 counted entrances (excludes Southeast Gate) |
+| Synced At | dateTime | written | When the row was last upserted |
+
+The original schema had separate `Date`, `Hour`, `Day of Week` written fields plus interim `Hour Label` and `Hour Start` formulas. Those have been superseded by `Timestamp` — derive whatever you need from it via formulas (e.g. `DATETIME_FORMAT({Timestamp}, 'YYYY-MM-DD')` for a date column, `HOUR({Timestamp})` for an hour column, `DATETIME_FORMAT({Timestamp}, 'dddd')` for day-of-week). Safe to delete the old columns from the Airtable UI.
