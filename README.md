@@ -53,7 +53,7 @@ npm install
 node backfill.js
 ```
 
-Takes ~12 minutes due to TMAS's 1-call-per-2-second rate limit. Inserts up to ~29,500 rows (24 hours × ~1,225 days). Safe to interrupt and resume — it skips rows that already exist by `Key` (`YYYY-MM-DD HH`).
+Takes ~12 minutes due to TMAS's 1-call-per-2-second rate limit. Inserts up to ~29,500 rows (24 hours × ~1,225 days). Safe to interrupt and resume — it skips rows that already exist by `Timestamp`.
 
 ## Data notes
 
@@ -65,10 +65,11 @@ Takes ~12 minutes due to TMAS's 1-call-per-2-second rate limit. Inserts up to ~2
 
 | Field | Type | Source | Notes |
 |---|---|---|---|
-| Key | singleLineText | written | `YYYY-MM-DD HH`, primary, used as natural key for upsert idempotency |
-| Timestamp | dateTime (America/Denver) | written | Canonical bucket-start moment with DST-correct offset. **Use this as the X-axis for time-series charts.** |
-| East / North / South / Southeast / Southeast Gate / West | number | written | Per-entrance counts |
-| Total | formula | derived | Sum of the 5 counted entrances (excludes Southeast Gate) |
+| Timestamp | dateTime (America/Denver) | written, primary | Canonical bucket-start moment with DST-correct offset. Used as the upsert key by both scripts. **Use as the X-axis for time-series charts.** |
+| East / North / South / Southeast / West | number | written | Per-entrance counts. Southeast Gate (service gate) is intentionally not stored. |
+| Total | formula | derived | Sum of the 5 customer entrances |
+| Sensors Reporting | formula | derived | Count of entrances reporting data this hour. <5 means a sensor was offline and Total underreports. |
+| Day of Week | formula | derived | `DATETIME_FORMAT({Timestamp}, 'dddd')` |
 | Synced At | dateTime | written | When the row was last upserted |
 
-The original schema had separate `Date`, `Hour`, `Day of Week` written fields plus interim `Hour Label` and `Hour Start` formulas. Those have been superseded by `Timestamp` — derive whatever you need from it via formulas (e.g. `DATETIME_FORMAT({Timestamp}, 'YYYY-MM-DD')` for a date column, `HOUR({Timestamp})` for an hour column, `DATETIME_FORMAT({Timestamp}, 'dddd')` for day-of-week). Safe to delete the old columns from the Airtable UI.
+If you want to add other derived columns: `DATETIME_FORMAT({Timestamp}, 'YYYY-MM-DD')` for a date column, `HOUR({Timestamp})` for an integer hour-of-day, etc.

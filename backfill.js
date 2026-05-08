@@ -5,8 +5,8 @@
 // Run once locally:
 //   node backfill.js
 //
-// Idempotent — fetches existing Key values first and skips rows already loaded,
-// so it's safe to re-run if the script gets interrupted.
+// Idempotent — fetches existing Timestamp values first and skips rows already
+// loaded, so it's safe to re-run if the script gets interrupted.
 //
 // Required .env:
 //   TMAS_API_KEY=
@@ -33,12 +33,12 @@ for (const [name, val] of Object.entries(required)) {
 
 const START = '2023-01-01';
 
+// Southeast Gate is a service gate; treated as noise and not stored.
 const ENTRANCE_TO_FIELD = {
     'East Entrance': 'East',
     'North Entrance': 'North',
     'South Entrance': 'South',
     'Southeast Entrance': 'Southeast',
-    'Southeast Gate Entrance': 'Southeast Gate',
     'West Entrance': 'West',
 };
 
@@ -96,25 +96,25 @@ function* monthRanges(startIso, endIso) {
     }
 }
 
-async function fetchExistingKeys() {
-    const keys = new Set();
+async function fetchExistingTimestamps() {
+    const set = new Set();
     let offset;
     do {
         const url = new URL(`https://api.airtable.com/v0/${HOURLY_BASE_ID}/${HOURLY_TABLE_ID}`);
-        url.searchParams.append('fields[]', 'Key');
+        url.searchParams.append('fields[]', 'Timestamp');
         url.searchParams.set('pageSize', '100');
         if (offset) url.searchParams.set('offset', offset);
         const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_PAT}` } });
-        if (!res.ok) throw new Error(`fetchExistingKeys ${res.status}: ${await res.text()}`);
+        if (!res.ok) throw new Error(`fetchExistingTimestamps ${res.status}: ${await res.text()}`);
         const j = await res.json();
         for (const r of j.records) {
-            const k = r.fields.Key;
-            if (k) keys.add(k);
+            const t = r.fields.Timestamp;
+            if (t) set.add(new Date(t).toISOString());
         }
         offset = j.offset;
         await sleep(220);
     } while (offset);
-    return keys;
+    return set;
 }
 
 async function createBatch(records) {
@@ -139,8 +139,8 @@ async function fetchTmasMonth(from, to) {
 
 const endIso = yesterdayInDenver();
 console.log(`Backfilling Hourly Traffic from ${START} to ${endIso}...`);
-console.log(`Loading existing Key values to skip duplicates...`);
-const existing = await fetchExistingKeys();
+console.log(`Loading existing Timestamp values to skip duplicates...`);
+const existing = await fetchExistingTimestamps();
 console.log(`Found ${existing.size} existing rows.\n`);
 
 let createdTotal = 0;
@@ -154,7 +154,7 @@ for (const range of monthRanges(START, endIso)) {
     const tmasRecords = await fetchTmasMonth(range.from, range.to);
     await sleep(2100);
 
-    const byKey = new Map();
+    const byBucket = new Map();
     for (const r of tmasRecords) {
         const parts = r.storeId.split('|');
         const entrance = parts[1];
@@ -162,26 +162,26 @@ for (const range of monthRanges(START, endIso)) {
         if (!col) continue;
         const dateIso = r.trafficDate.slice(0, 10);
         const hour = parseInt(r.trafficDate.slice(11, 13), 10);
-        const key = `${dateIso} ${String(hour).padStart(2, '0')}`;
-        if (!byKey.has(key)) byKey.set(key, { dateIso, hour, vals: {} });
+        const tsIso = denverIsoTimestamp(dateIso, hour);
+        const tsUtc = new Date(tsIso).toISOString();
+        if (!byBucket.has(tsUtc)) byBucket.set(tsUtc, { tsIso, vals: {} });
         const v = parseFloat(r.trafficValue);
-        byKey.get(key).vals[col] = v < 0 ? null : v;
+        byBucket.get(tsUtc).vals[col] = v < 0 ? null : v;
     }
 
     const syncedAt = new Date().toISOString();
     const toCreate = [];
-    for (const [key, info] of byKey) {
-        if (existing.has(key)) { skippedTotal++; continue; }
+    for (const [tsUtc, info] of byBucket) {
+        if (existing.has(tsUtc)) { skippedTotal++; continue; }
         const fields = {
-            Key: key,
-            Timestamp: denverIsoTimestamp(info.dateIso, info.hour),
+            Timestamp: info.tsIso,
             'Synced At': syncedAt,
         };
         for (const [col, val] of Object.entries(info.vals)) {
             if (val != null) fields[col] = val;
         }
         toCreate.push({ fields });
-        existing.add(key);
+        existing.add(tsUtc);
     }
 
     let monthCreated = 0;

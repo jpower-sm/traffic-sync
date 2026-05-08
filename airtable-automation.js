@@ -17,12 +17,12 @@ const STANLEY_BASE_ID = 'appCvu98JyUxyu6Hx';
 const DAILY_TABLE_ID = 'tbldDIETuDhg6kJoB';
 const AIRTABLE_PAT = 'AIRTABLE_PAT_PLACEHOLDER';
 
+// Southeast Gate is a service gate; treated as noise and not stored.
 const ENTRANCE_TO_FIELD = {
     'East Entrance': 'East',
     'North Entrance': 'North',
     'South Entrance': 'South',
     'Southeast Entrance': 'Southeast',
-    'Southeast Gate Entrance': 'Southeast Gate',
     'West Entrance': 'West',
 };
 
@@ -78,36 +78,36 @@ for (const r of records) {
     byHour[hour][col] = v < 0 ? null : v;
 }
 
-// Upsert into local Hourly Traffic
+// Upsert into local Hourly Traffic, keyed on Timestamp.
 const hourlyTable = base.getTable('Hourly Traffic');
-const existing = await hourlyTable.selectRecordsAsync({ fields: ['Key'] });
-const idByKey = {};
+const existing = await hourlyTable.selectRecordsAsync({ fields: ['Timestamp'] });
+const idByTs = {};
 for (const rec of existing.records) {
-    const k = rec.getCellValue('Key');
-    if (k) idByKey[k] = rec.id;
+    const t = rec.getCellValue('Timestamp');
+    if (t) idByTs[new Date(t).toISOString()] = rec.id;
 }
 
 const syncedAt = new Date().toISOString();
 const toCreate = [];
 const toUpdate = [];
-let dailyTotalAllEntrances = 0;
-const ALL_ENTRANCE_COLS = ['East', 'North', 'South', 'Southeast', 'Southeast Gate', 'West'];
+let dailyTotal = 0;
+const ENTRANCE_COLS = ['East', 'North', 'South', 'Southeast', 'West'];
 
 for (let h = 0; h < 24; h++) {
     const data = byHour[h];
-    const key = `${isoDate} ${String(h).padStart(2, '0')}`;
+    const tsIso = denverIsoTimestamp(isoDate, h);
+    const tsUtc = new Date(tsIso).toISOString();
     const fields = {
-        'Key': key,
-        'Timestamp': denverIsoTimestamp(isoDate, h),
+        'Timestamp': tsIso,
         'Synced At': syncedAt,
     };
-    for (const col of ALL_ENTRANCE_COLS) {
+    for (const col of ENTRANCE_COLS) {
         if (data[col] != null) {
             fields[col] = data[col];
-            dailyTotalAllEntrances += data[col];
+            dailyTotal += data[col];
         }
     }
-    const recId = idByKey[key];
+    const recId = idByTs[tsUtc];
     if (recId) toUpdate.push({ id: recId, fields });
     else toCreate.push({ fields });
 }
@@ -116,7 +116,9 @@ while (toCreate.length) await hourlyTable.createRecordsAsync(toCreate.splice(0, 
 while (toUpdate.length) await hourlyTable.updateRecordsAsync(toUpdate.splice(0, 50));
 
 // Upsert into Stanley Marketplace > Daily Traffic via REST API.
-// Total preserves historical semantic = sum across ALL entrances (incl. Southeast Gate).
+// Total = sum of the 5 customer entrances (Southeast Gate is treated as noise
+// and not counted). Note: historical rows pre-2026-05 used the legacy
+// all-entrance sum and may be slightly higher.
 const dailyApi = `https://api.airtable.com/v0/${STANLEY_BASE_ID}/${DAILY_TABLE_ID}`;
 const headers = { Authorization: `Bearer ${AIRTABLE_PAT}`, 'Content-Type': 'application/json' };
 const filter = encodeURIComponent(`{Date} = '${isoDate}'`);
@@ -124,9 +126,9 @@ const search = await (await fetch(`${dailyApi}?filterByFormula=${filter}&maxReco
 
 const dailyFields = {
     'Date': isoDate,
-    'Traffic In': dailyTotalAllEntrances,
+    'Traffic In': dailyTotal,
     'Traffic Out': 0,
-    'Total': dailyTotalAllEntrances,
+    'Total': dailyTotal,
 };
 
 if (search.records && search.records.length) {
@@ -140,5 +142,5 @@ if (search.records && search.records.length) {
 }
 
 output.set('date', isoDate);
-output.set('total', dailyTotalAllEntrances);
-output.text(`✓ ${isoDate} (${dayOfWeek}): ${dailyTotalAllEntrances} visitors across 6 entrances`);
+output.set('total', dailyTotal);
+output.text(`✓ ${isoDate}: ${dailyTotal} visitors across 5 customer entrances`);
