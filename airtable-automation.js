@@ -139,7 +139,9 @@ const sensorSum = ENTRANCE_COLS.reduce((s, c) => s + entranceTotals[c], 0);
 // from placer.ai etc. are preserved).
 const dailyApi = `https://api.airtable.com/v0/${STANLEY_BASE_ID}/${DAILY_TABLE_ID}`;
 const headers = { Authorization: `Bearer ${AIRTABLE_PAT}`, 'Content-Type': 'application/json' };
-const filter = encodeURIComponent(`{Date} = '${isoDate}'`);
+// DATESTR() because Airtable date fields don't compare to ISO strings via `=`
+// (silently matches nothing → would create a duplicate every run).
+const filter = encodeURIComponent(`DATESTR({Date}) = '${isoDate}'`);
 const search = await (await fetch(
     `${dailyApi}?filterByFormula=${filter}&maxRecords=1&fields%5B%5D=Corrected%3F`,
     { headers }
