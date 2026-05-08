@@ -2,14 +2,17 @@
 // Lives in: "Stanley Marketplace Traffic" base (appLpbXn1mGmWYEY9)
 // Trigger: At a scheduled time, daily, 7:00 AM Mountain Time
 //
-// Pulls yesterday's per-entrance hourly traffic from TMAS, writes 24 rows to the
-// Hourly Traffic table, and upserts the daily total into the Stanley Marketplace
-// > Daily Traffic table via the REST API.
+// For yesterday's date (in America/Denver):
+//   1. Pulls per-entrance hourly counts from TMAS (reqType=tdl, interval=60),
+//      writes 24 rows to the local Hourly Traffic table.
+//   2. Pulls the TMAS server-side daily aggregate (reqType=tdd, interval=1440)
+//      and upserts the matching row in Stanley Marketplace > Daily Traffic
+//      with the per-entrance daily sums + the TMAS aggregate. Skips writing
+//      Total if the row's Corrected? checkbox is set, so manual placer.ai
+//      overrides are preserved.
 //
-// Paste the contents of this file into the Run Script step. Replace
-// AIRTABLE_PAT_PLACEHOLDER with a Personal Access Token scoped to:
-//   - data.records:read,write on appLpbXn1mGmWYEY9 (this base)
-//   - data.records:read,write on appCvu98JyUxyu6Hx (Stanley Marketplace)
+// Paste into the Run Script step. Replace AIRTABLE_PAT_PLACEHOLDER with a PAT
+// scoped data.records:read,write on both bases.
 
 const TMAS_API_KEY = '71AUH3AY8X5J53MR1RU58AKF4EHX6VBA';
 const TMAS_LOCATION = 'SAM000';
@@ -25,6 +28,7 @@ const ENTRANCE_TO_FIELD = {
     'Southeast Entrance': 'Southeast',
     'West Entrance': 'West',
 };
+const ENTRANCE_COLS = ['East', 'North', 'South', 'Southeast', 'West'];
 
 // Yesterday in America/Denver (TMAS reports in store-local time, which is MT)
 const todayDenver = new Intl.DateTimeFormat('en-CA', {
@@ -49,28 +53,44 @@ function denverIsoTimestamp(dateIso, hour) {
     return `${dateIso}T${String(hour).padStart(2, '0')}:00:00${offset}`;
 }
 
-const url = `https://www.smssoftware.net/tmas/manTrafExp?fromDate=${tmasDate}&toDate=${tmasDate}&interval=60&hours=2&reqType=tdl&apiKey=${TMAS_API_KEY}&locationId=${TMAS_LOCATION}`;
-const xml = await (await fetch(url)).text();
-
-const records = [];
-const dataRe = /<data\s+([^/>]+)\/>/g;
-const attrRe = /(\w+)="([^"]*)"/g;
-let match;
-while ((match = dataRe.exec(xml)) !== null) {
-    const attrs = {};
-    let am;
-    attrRe.lastIndex = 0;
-    while ((am = attrRe.exec(match[1])) !== null) attrs[am[1]] = am[2];
-    records.push(attrs);
+function parseTmas(xml) {
+    const out = [];
+    const dataRe = /<data\s+([^/>]+)\/>/g;
+    const attrRe = /(\w+)="([^"]*)"/g;
+    let m;
+    while ((m = dataRe.exec(xml)) !== null) {
+        const attrs = {};
+        let am;
+        attrRe.lastIndex = 0;
+        while ((am = attrRe.exec(m[1])) !== null) attrs[am[1]] = am[2];
+        out.push(attrs);
+    }
+    return out;
 }
-if (!records.length) throw new Error(`TMAS returned no records for ${isoDate}: ${xml.slice(0, 300)}`);
 
-// Group: hour -> { entranceCol -> value }
+// 1. TMAS hourly per-entrance.
+const hourlyXml = await (await fetch(
+    `https://www.smssoftware.net/tmas/manTrafExp?fromDate=${tmasDate}&toDate=${tmasDate}&interval=60&hours=2&reqType=tdl&apiKey=${TMAS_API_KEY}&locationId=${TMAS_LOCATION}`
+)).text();
+const hourlyRecords = parseTmas(hourlyXml);
+if (!hourlyRecords.length) throw new Error(`TMAS hourly returned no records for ${isoDate}`);
+
+// 2. TMAS daily aggregate.
+const dailyXml = await (await fetch(
+    `https://www.smssoftware.net/tmas/manTrafExp?fromDate=${tmasDate}&toDate=${tmasDate}&interval=1440&hours=2&reqType=tdd&apiKey=${TMAS_API_KEY}&locationId=${TMAS_LOCATION}`
+)).text();
+const dailyAggregateRecords = parseTmas(dailyXml);
+let tmasTotal = 0;
+for (const r of dailyAggregateRecords) {
+    const v = parseFloat(r.trafficValue);
+    if (v >= 0) tmasTotal += v;
+}
+
+// Group hourly: hour -> { entranceCol -> value }
 const byHour = {};
 for (let h = 0; h < 24; h++) byHour[h] = {};
-for (const r of records) {
-    const parts = r.storeId.split('|');
-    const entrance = parts[1];
+for (const r of hourlyRecords) {
+    const entrance = r.storeId.split('|')[1];
     const col = ENTRANCE_TO_FIELD[entrance];
     if (!col) continue;
     const hour = parseInt(r.trafficDate.slice(11, 13), 10);
@@ -78,11 +98,11 @@ for (const r of records) {
     byHour[hour][col] = v < 0 ? null : v;
 }
 
-// Upsert into local Hourly Traffic, keyed on Timestamp.
+// 3. Upsert local Hourly Traffic, keyed on Timestamp.
 const hourlyTable = base.getTable('Hourly Traffic');
-const existing = await hourlyTable.selectRecordsAsync({ fields: ['Timestamp'] });
+const existingHourly = await hourlyTable.selectRecordsAsync({ fields: ['Timestamp'] });
 const idByTs = {};
-for (const rec of existing.records) {
+for (const rec of existingHourly.records) {
     const t = rec.getCellValue('Timestamp');
     if (t) idByTs[new Date(t).toISOString()] = rec.id;
 }
@@ -90,21 +110,17 @@ for (const rec of existing.records) {
 const syncedAt = new Date().toISOString();
 const toCreate = [];
 const toUpdate = [];
-let dailyTotal = 0;
-const ENTRANCE_COLS = ['East', 'North', 'South', 'Southeast', 'West'];
+const entranceTotals = { East: 0, North: 0, South: 0, Southeast: 0, West: 0 };
 
 for (let h = 0; h < 24; h++) {
     const data = byHour[h];
     const tsIso = denverIsoTimestamp(isoDate, h);
     const tsUtc = new Date(tsIso).toISOString();
-    const fields = {
-        'Timestamp': tsIso,
-        'Synced At': syncedAt,
-    };
+    const fields = { Timestamp: tsIso, 'Synced At': syncedAt };
     for (const col of ENTRANCE_COLS) {
         if (data[col] != null) {
             fields[col] = data[col];
-            dailyTotal += data[col];
+            entranceTotals[col] += data[col];
         }
     }
     const recId = idByTs[tsUtc];
@@ -115,21 +131,31 @@ for (let h = 0; h < 24; h++) {
 while (toCreate.length) await hourlyTable.createRecordsAsync(toCreate.splice(0, 50));
 while (toUpdate.length) await hourlyTable.updateRecordsAsync(toUpdate.splice(0, 50));
 
-// Upsert into Stanley Marketplace > Daily Traffic via REST API.
-// Total = sum of the 5 customer entrances (Southeast Gate is treated as noise
-// and not counted). Note: historical rows pre-2026-05 used the legacy
-// all-entrance sum and may be slightly higher.
+const sensorSum = ENTRANCE_COLS.reduce((s, c) => s + entranceTotals[c], 0);
+
+// 4. Upsert into Stanley Marketplace > Daily Traffic via REST API.
+// Always writes per-entrance numbers and TMAS Total. Writes Total = TMAS Total
+// only if the existing row's Corrected? is not set (so manual overrides
+// from placer.ai etc. are preserved).
 const dailyApi = `https://api.airtable.com/v0/${STANLEY_BASE_ID}/${DAILY_TABLE_ID}`;
 const headers = { Authorization: `Bearer ${AIRTABLE_PAT}`, 'Content-Type': 'application/json' };
 const filter = encodeURIComponent(`{Date} = '${isoDate}'`);
-const search = await (await fetch(`${dailyApi}?filterByFormula=${filter}&maxRecords=1`, { headers })).json();
+const search = await (await fetch(
+    `${dailyApi}?filterByFormula=${filter}&maxRecords=1&fields%5B%5D=Corrected%3F`,
+    { headers }
+)).json();
 
+const corrected = search.records?.[0]?.fields?.['Corrected?'] === true;
 const dailyFields = {
-    'Date': isoDate,
-    'Traffic In': dailyTotal,
-    'Traffic Out': 0,
-    'Total': dailyTotal,
+    Date: isoDate,
+    'TMAS Total': tmasTotal,
+    East: entranceTotals.East,
+    North: entranceTotals.North,
+    South: entranceTotals.South,
+    Southeast: entranceTotals.Southeast,
+    West: entranceTotals.West,
 };
+if (!corrected) dailyFields.Total = tmasTotal;
 
 if (search.records && search.records.length) {
     await fetch(`${dailyApi}/${search.records[0].id}`, {
@@ -142,5 +168,10 @@ if (search.records && search.records.length) {
 }
 
 output.set('date', isoDate);
-output.set('total', dailyTotal);
-output.text(`✓ ${isoDate}: ${dailyTotal} visitors across 5 customer entrances`);
+output.set('tmasTotal', tmasTotal);
+output.set('sensorSum', sensorSum);
+output.set('variance', sensorSum - tmasTotal);
+output.text(
+    `✓ ${isoDate}: TMAS=${tmasTotal}, Sensors=${sensorSum}, Variance=${sensorSum - tmasTotal}`
+    + (corrected ? ' (Total preserved — Corrected? was checked)' : '')
+);
